@@ -1,0 +1,170 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    
+    // Helper functions
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() <= 128 && id.matches('^[a-zA-Z0-9_-]+$');
+    }
+
+    function isSheetOwner(sheetId) {
+      return isSignedIn()
+        && (
+          exists(/databases/$(database)/documents/sheets/$(sheetId))
+          ? (get(/databases/$(database)/documents/sheets/$(sheetId)).data.ownerId == request.auth.uid)
+          : (existsAfter(/databases/$(database)/documents/sheets/$(sheetId))
+             && getAfter(/databases/$(database)/documents/sheets/$(sheetId)).data.ownerId == request.auth.uid)
+        );
+    }
+
+    function isSheetActive(sheetId) {
+      return exists(/databases/$(database)/documents/sheets/$(sheetId))
+        ? (!get(/databases/$(database)/documents/sheets/$(sheetId)).data.archived)
+        : (existsAfter(/databases/$(database)/documents/sheets/$(sheetId))
+           && !getAfter(/databases/$(database)/documents/sheets/$(sheetId)).data.archived);
+    }
+
+    function isValidSheet(data, isCreate, sheetId) {
+      return data.keys().hasAll(['id', 'ownerId', 'ownerName', 'title', 'description', 'createdAt', 'archived'])
+        && (isCreate ? (data.keys().size() == 7 && data.createdAt == request.time && data.archived == false) : true)
+        && data.id == sheetId
+        && data.ownerId == request.auth.uid
+        && data.ownerName is string && data.ownerName.size() <= 100 && data.ownerName.size() > 0
+        && data.title is string && data.title.size() <= 100 && data.title.size() > 0
+        && data.description is string && data.description.size() <= 2000;
+    }
+
+    function isValidActivity(data, isCreate, activityId, sheetId) {
+      return data.keys().hasAll(['id', 'sheetId', 'title', 'slotsCount', 'createdAt'])
+        && (isCreate ? (data.keys().size() == 5 && data.createdAt == request.time) : true)
+        && data.id == activityId
+        && data.sheetId == sheetId
+        && data.title is string && data.title.size() > 0 && data.title.size() <= 100
+        && (data.slotsCount is int || data.slotsCount is float) && data.slotsCount >= 1 && data.slotsCount <= 100;
+    }
+
+    function isValidSignup(data, isCreate, signupId, sheetId) {
+      return data.keys().hasAll(['id', 'sheetId', 'activityId', 'slotIndex', 'userId', 'userName', 'note', 'createdAt', 'updatedAt'])
+        && (isCreate ? (data.keys().size() == 9 && data.createdAt == request.time && data.updatedAt == request.time) : true)
+        && data.id == signupId
+        && data.sheetId == sheetId
+        && data.activityId is string
+        && (data.slotIndex is int || data.slotIndex is float) && data.slotIndex >= 0 && data.slotIndex < 100
+        && data.userId is string && data.userId.size() <= 128
+        && data.userName is string && data.userName.size() > 0 && data.userName.size() <= 100
+        && data.note is string && data.note.size() <= 1000;
+    }
+
+    function isValidVisitedSheet(data, isCreate, sheetId) {
+      return data.keys().hasAll(['sheetId', 'visitedAt', 'title', 'ownerName'])
+        && (isCreate ? (data.keys().size() == 4 && data.visitedAt == request.time) : true)
+        && data.sheetId == sheetId
+        && data.title is string && data.title.size() <= 100
+        && data.ownerName is string && data.ownerName.size() <= 100;
+    }
+
+    // 2. Sheets rules
+    match /sheets/{sheetId} {
+      allow get: if true;
+      allow list: if isSignedIn() && ('ownerId' in resource.data) && resource.data.ownerId == request.auth.uid;
+
+      allow create: if isSignedIn() && isValidId(sheetId) && isValidSheet(request.resource.data, true, sheetId);
+
+      allow update: if isSignedIn() && isValidId(sheetId)
+        && resource.data.ownerId == request.auth.uid
+        && request.resource.data.ownerId == resource.data.ownerId
+        && request.resource.data.createdAt == resource.data.createdAt
+        && isValidSheet(request.resource.data, false, sheetId)
+        && (
+          // Action 1: Metadata update (title, description)
+          (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['title', 'description']))
+          ||
+          // Action 2: Archiving toggle
+          (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['archived', 'archivedAt'])
+           && (request.resource.data.archived is bool))
+        );
+
+      allow delete: if false;
+
+      // 3. Activities
+      match /activities/{activityId} {
+        allow get, list: if true;
+
+        allow create: if isSheetOwner(sheetId)
+          && isSheetActive(sheetId)
+          && isValidId(activityId)
+          && isValidActivity(request.resource.data, true, activityId, sheetId);
+
+        allow update: if isSheetOwner(sheetId)
+          && isSheetActive(sheetId)
+          && isValidId(activityId)
+          && request.resource.data.id == resource.data.id
+          && request.resource.data.sheetId == resource.data.sheetId
+          && request.resource.data.createdAt == resource.data.createdAt
+          && isValidActivity(request.resource.data, false, activityId, sheetId)
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['title', 'slotsCount']);
+
+        allow delete: if isSheetOwner(sheetId)
+          && isSheetActive(sheetId)
+          && isValidId(activityId);
+      }
+
+      // 4. Signups
+      match /signups/{signupId} {
+        allow get, list: if true;
+
+        allow create: if isSignedIn() && isValidId(signupId)
+          && isSheetActive(sheetId)
+          && isValidSignup(request.resource.data, true, signupId, sheetId)
+          && exists(/databases/$(database)/documents/sheets/$(sheetId)/activities/$(request.resource.data.activityId))
+          && (
+            // Regular user signs up themselves
+            (request.resource.data.userId == request.auth.uid)
+            ||
+            // Creator signs up someone manually
+            (isSheetOwner(sheetId))
+          );
+
+        allow update: if isSignedIn() && isValidId(signupId)
+          && isSheetActive(sheetId)
+          && request.resource.data.id == resource.data.id
+          && request.resource.data.sheetId == resource.data.sheetId
+          && request.resource.data.activityId == resource.data.activityId
+          && request.resource.data.slotIndex == resource.data.slotIndex
+          && request.resource.data.createdAt == resource.data.createdAt
+          && request.resource.data.updatedAt == request.time
+          && isValidSignup(request.resource.data, false, signupId, sheetId)
+          && (
+            // A regular user updating their own signup
+            (resource.data.userId == request.auth.uid && request.resource.data.userId == resource.data.userId
+             && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['note', 'userName', 'updatedAt']))
+            ||
+            // Sheet owner updating any signup
+            (isSheetOwner(sheetId)
+             && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['note', 'userName', 'userId', 'updatedAt']))
+          );
+
+        allow delete: if isSignedIn() && isValidId(signupId)
+          && isSheetActive(sheetId)
+          && (
+            resource.data.userId == request.auth.uid
+            ||
+            isSheetOwner(sheetId)
+          );
+      }
+    }
+
+    // 5. Visited sheets subcollection for users
+    match /users/{userId}/visitedSheets/{sheetId} {
+      allow get, list: if isSignedIn() && request.auth.uid == userId;
+      allow create, update: if isSignedIn() && request.auth.uid == userId 
+        && isValidId(sheetId)
+        && isValidVisitedSheet(request.resource.data, true, sheetId);
+      allow delete: if isSignedIn() && request.auth.uid == userId;
+    }
+  }
+}

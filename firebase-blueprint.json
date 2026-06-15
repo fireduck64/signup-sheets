@@ -1,0 +1,80 @@
+{
+  "entities": {
+    "sheet": {
+      "title": "Sheet",
+      "description": "Represents a volunteer signup sheet created by an owner.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "description": "The unique unguessable ID of the signup sheet." },
+        "ownerId": { "type": "string", "description": "The Google User ID of the owner." },
+        "ownerName": { "type": "string", "description": "The display name of the owner." },
+        "title": { "type": "string", "description": "The title of the signup sheet." },
+        "description": { "type": "string", "description": "A brief description of this signup sheet." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "The timestamp when the sheet was created." },
+        "archived": { "type": "boolean", "description": "Whether the sheet is archived." },
+        "archivedAt": { "type": "string", "format": "date-time", "description": "The timestamp when the sheet was archived manually or automatically." }
+      },
+      "required": ["id", "ownerId", "ownerName", "title", "description", "createdAt", "archived"]
+    },
+    "activity": {
+      "title": "Activity",
+      "description": "An activity or volunteer position within a signup sheet.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "description": "The unique ID of this activity." },
+        "sheetId": { "type": "string", "description": "The parent sheet ID." },
+        "title": { "type": "string", "description": "The name/title of the activity." },
+        "slotsCount": { "type": "integer", "description": "The total number of slots available for volunteer signups." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "The creation timestamp." }
+      },
+      "required": ["id", "sheetId", "title", "slotsCount", "createdAt"]
+    },
+    "signup": {
+      "title": "Signup",
+      "description": "A volunteer slot reservation by a user for an activity.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "description": "The composite ID representing activityId_slotIndex or similar." },
+        "sheetId": { "type": "string", "description": "The sheet ID." },
+        "activityId": { "type": "string", "description": "The activity ID." },
+        "slotIndex": { "type": "integer", "description": "The specific 0-based slot index of the activity." },
+        "userId": { "type": "string", "description": "UID of the Google user signed up, or the creator if manually filled." },
+        "userName": { "type": "string", "description": "Google display name of the signup person, or customized by creator." },
+        "note": { "type": "string", "description": "An optional freeform note provided for the slot signup." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "When the slot was filled." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "When the slot signup was modified." }
+      },
+      "required": ["id", "sheetId", "activityId", "slotIndex", "userId", "userName", "createdAt", "updatedAt"]
+    },
+    "visitedSheet": {
+      "title": "VisitedSheet",
+      "description": "A reference to a signup sheet visited or created by the user.",
+      "type": "object",
+      "properties": {
+        "sheetId": { "type": "string", "description": "The ID of the visited sheet." },
+        "visitedAt": { "type": "string", "format": "date-time", "description": "The timestamp of the last visit." },
+        "title": { "type": "string", "description": "Cached title of the sheet." },
+        "ownerName": { "type": "string", "description": "Cached owner name of the sheet." }
+      },
+      "required": ["sheetId", "visitedAt", "title", "ownerName"]
+    }
+  },
+  "firestore": {
+    "/sheets/{sheetId}": {
+      "schema": "sheet",
+      "description": "Collection of unguessable signup sheets."
+    },
+    "/sheets/{sheetId}/activities/{activityId}": {
+      "schema": "activity",
+      "description": "Subcollection of activities for a sheet."
+    },
+    "/sheets/{sheetId}/signups/{signupId}": {
+      "schema": "signup",
+      "description": "Subcollection of slot signups for a sheet."
+    },
+    "/users/{userId}/visitedSheets/{sheetId}": {
+      "schema": "visitedSheet",
+      "description": "User specific list of visited sheets for navigation."
+    }
+  }
+}
